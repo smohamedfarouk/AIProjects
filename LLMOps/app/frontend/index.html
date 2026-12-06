@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Find My Things</title>
+<style>
+*{box-sizing:border-box}body{background:#101827;color:white;font:18px Arial,sans-serif;text-align:center;margin:16px}.camera{position:relative;max-width:700px;margin:auto}video{display:block;width:100%;border-radius:12px}canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}button{background:#2563eb;color:white;border:0;border-radius:10px;padding:16px;margin:6px;font-size:18px}button:disabled{opacity:.45}#status{font-size:22px;padding:16px;white-space:pre-wrap}.found{color:#4ade80}#details{font-size:14px;color:#cbd5e1;white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<h1>Find My Things</h1><p>Searching for: Reading Glasses</p>
+<div class="camera"><video id="video" autoplay playsinline muted></video><canvas id="overlay"></canvas></div>
+<div id="status" role="status">Loading OpenCV...</div>
+<button id="start" disabled>Find My Glasses</button><button id="stop">Stop</button><button id="check">Check camera permissions</button>
+<p id="details"></p>
+<script>
+const video=document.getElementById('video'), canvas=document.getElementById('overlay'), ctx=canvas.getContext('2d');
+const statusEl=document.getElementById('status'), details=document.getElementById('details'), start=document.getElementById('start');
+const capture=document.createElement('canvas'), captureCtx=capture.getContext('2d',{willReadFrequently:true});
+let stream=null,running=false,timer=null,consecutive=0,lastAlert=0,vision=null,generation=0;
+const target=[[0,0,0,0],[1,1,1,1],[1,0,0,1],[1,0,1,0]];
+function report(message,found=false){statusEl.textContent=message;statusEl.className=found?'found':'';}
+async function diagnostics(){let permission='Unknown (browser may not expose it)';try{permission=(await navigator.permissions.query({name:'camera'})).state;}catch(e){}details.textContent='URL: '+location.href+'\nSecure context: '+window.isSecureContext+'\nCamera API: '+Boolean(navigator.mediaDevices?.getUserMedia)+'\nCamera permission: '+permission;}
+document.getElementById('check').onclick=diagnostics;
+function rotate(m){return m[0].map((_,i)=>m.map(r=>r[i]).reverse());}
+function matches(bits){for(let i=0;i<4;i++){if(bits.every((r,y)=>r.every((v,x)=>v===target[y][x])))return true;bits=rotate(bits);}return false;}
+function announce(){if(Date.now()-lastAlert<4000)return;lastAlert=Date.now();if('speechSynthesis' in window){const u=new SpeechSynthesisUtterance('Glasses found!');u.lang='en-GB';speechSynthesis.speak(u);}navigator.vibrate?.([200,100,200]);}
+function stopCamera(){generation++;running=false;clearTimeout(timer);stream?.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;ctx.clearRect(0,0,canvas.width,canvas.height);start.disabled=!vision;}
+function scan(){if(!running)return;if(video.readyState<2){timer=setTimeout(scan,150);return;}const cv=vision;const w=video.videoWidth,h=video.videoHeight;capture.width=canvas.width=w;capture.height=canvas.height=h;captureCtx.drawImage(video,0,0);ctx.clearRect(0,0,w,h);let found=false;const allocated=[];const keep=m=>(allocated.push(m),m);
+try{const src=keep(cv.matFromImageData(captureCtx.getImageData(0,0,w,h))),gray=keep(new cv.Mat()),binary=keep(new cv.Mat()),contours=keep(new cv.MatVector()),hierarchy=keep(new cv.Mat());cv.cvtColor(src,gray,cv.COLOR_RGBA2GRAY);cv.adaptiveThreshold(gray,binary,255,cv.ADAPTIVE_THRESH_GAUSSIAN_C,cv.THRESH_BINARY_INV,31,7);cv.findContours(binary,contours,hierarchy,cv.RETR_LIST,cv.CHAIN_APPROX_SIMPLE);
+for(let i=0;i<contours.size();i++){const local=[];const add=m=>(local.push(m),m);try{const c=add(contours.get(i)),approx=add(new cv.Mat());if(cv.contourArea(c)<100)continue;cv.approxPolyDP(c,approx,.03*cv.arcLength(c,true),true);if(approx.rows!==4||!cv.isContourConvex(approx))continue;const p=Array.from({length:4},(_,j)=>({x:approx.data32S[j*2],y:approx.data32S[j*2+1]}));const cx=p.reduce((s,v)=>s+v.x,0)/4,cy=p.reduce((s,v)=>s+v.y,0)/4;p.sort((a,b)=>Math.atan2(a.y-cy,a.x-cx)-Math.atan2(b.y-cy,b.x-cx));const from=add(cv.matFromArray(4,1,cv.CV_32FC2,p.flatMap(v=>[v.x,v.y]))),to=add(cv.matFromArray(4,1,cv.CV_32FC2,[0,0,119,0,119,119,0,119])),transform=add(cv.getPerspectiveTransform(from,to)),warped=add(new cv.Mat());cv.warpPerspective(gray,warped,transform,new cv.Size(120,120));cv.threshold(warped,warped,0,255,cv.THRESH_BINARY|cv.THRESH_OTSU);let valid=true;const bits=[];for(let y=0;y<6;y++){const row=[];for(let x=0;x<6;x++){let sum=0;for(let dy=7;dy<=12;dy++)for(let dx=7;dx<=12;dx++)sum+=warped.ucharPtr(y*20+dy,x*20+dx)[0];const bit=sum/36>127?1:0;if(x===0||x===5||y===0||y===5){if(bit)valid=false;}else row.push(bit);}if(y>0&&y<5)bits.push(row);}if(valid&&matches(bits)){found=true;ctx.strokeStyle='#22c55e';ctx.lineWidth=5;ctx.beginPath();p.forEach((v,j)=>j?ctx.lineTo(v.x,v.y):ctx.moveTo(v.x,v.y));ctx.closePath();ctx.stroke();}}
+finally{local.reverse().forEach(m=>m.delete());}}
+consecutive=found?consecutive+1:0;if(consecutive>=2){report('GLASSES FOUND!',true);announce();}else report('Searching...');
+}catch(e){stopCamera();report('Scanner error: '+e.message);return;}finally{allocated.reverse().forEach(m=>m.delete());}timer=setTimeout(scan,200);}
+start.onclick=async()=>{if(running)return;await diagnostics();if(!window.isSecureContext){report('Camera requires HTTPS. Open the GitHub Pages HTTPS URL in Chrome.');return;}if(!navigator.mediaDevices?.getUserMedia){report('Camera API unavailable. Open this page directly in Chrome.');return;}start.disabled=true;const token=++generation;try{report('Requesting camera permission...');const s=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}}});if(token!==generation){s.getTracks().forEach(t=>t.stop());return;}stream=s;video.srcObject=s;await video.play();if(token!==generation)return;running=true;consecutive=0;report('Searching...');scan();}catch(e){if(token!==generation)return;stopCamera();const messages={NotAllowedError:'Camera permission denied. In Chrome, allow camera access for this website. In Samsung Settings > Apps > Chrome > Permissions, allow Camera. Check system-wide Camera access too.',NotFoundError:'No camera found.',NotReadableError:'Camera unavailable. Close other camera apps and try again.',SecurityError:'Camera blocked by browser security settings.'};report(messages[e.name]||('Camera error: '+e.message));}finally{diagnostics();}};
+document.getElementById('stop').onclick=()=>{stopCamera();report('Scanner stopped');};window.addEventListener('pagehide',stopCamera);
+let attempts=0;async function init(){try{if(window.cv){const candidate=await window.cv;if(candidate?.Mat){vision=candidate;start.disabled=false;report('Ready to scan');diagnostics();return;}}}catch(e){report('OpenCV initialisation failed: '+e.message);return;}if(++attempts<240)setTimeout(init,250);else report('OpenCV did not load. Check internet access and reload.');}
+</script>
+<script async src="https://docs.opencv.org/4.10.0/opencv.js" onload="init()" onerror="report('Could not download OpenCV. Check internet access and reload.')"></script>
+</body></html>
